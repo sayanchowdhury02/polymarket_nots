@@ -1,27 +1,37 @@
-
 import asyncio
 import json
 import requests
 import websockets
 
 BASE_URL = "https://gamma-api.polymarket.com/events"
+WS_URL = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+
 
 def get_crypto_token_ids():
     token_ids = []
 
-    r = requests.get(BASE_URL, params={"closed": "false"})
-    events = r.json()
+    try:
+        r = requests.get(BASE_URL, params={"closed": "false"}, timeout=10)
+        r.raise_for_status()
+        events = r.json()
+    except Exception as e:
+        print("Error fetching events:", e)
+        return token_ids
 
     for event in events:
-        tags = [t["slug"].lower() for t in event.get("tags", [])]
+        tags = [t.get("slug", "").lower() for t in event.get("tags", [])]
 
         if "crypto" in tags:
             for market in event.get("markets", []):
-                if "clobTokenIds" in market:
-                    ids = market["clobTokenIds"]
 
+                ids = market.get("clobTokenIds")
+
+                if ids:
                     if isinstance(ids, str):
-                        ids = json.loads(ids)
+                        try:
+                            ids = json.loads(ids)
+                        except:
+                            continue
 
                     token_ids.extend(ids)
 
@@ -29,27 +39,44 @@ def get_crypto_token_ids():
 
 
 async def listen():
+
     token_ids = get_crypto_token_ids()
+    print("Token count:", len(token_ids))
 
-    uri = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
+    if not token_ids:
+        print("No tokens found")
+        return
 
-    async with websockets.connect(uri) as websocket:
+    subscribe_msg = {
+        "type": "market",
+        "assets_ids": token_ids
+    }
 
-        subscribe_msg = {
-            "type": "subscribe",
-            "channel": "market",
-            "market": token_ids
-        }
+    while True:
+        try:
+            async with websockets.connect(WS_URL) as websocket:
 
-        await websocket.send(json.dumps(subscribe_msg))
+                await websocket.send(json.dumps(subscribe_msg))
+                print("Subscribed to websocket")
 
-        print("Subscribed")
+                while True:
+                    message = await websocket.recv()
 
-        while True:
-            message = await websocket.recv()
-            data = json.loads(message)
+                    try:
+                        data = json.loads(message)
+                        print(data)
+                    except json.JSONDecodeError:
+                        print("Non-JSON message:", message)
 
-            print(data)
+        except Exception as e:
+            print("WebSocket error:", e)
+            print("Reconnecting in 5 seconds...")
+            await asyncio.sleep(5)
 
 
-await listen()
+def main():
+    asyncio.run(listen())
+
+
+if __name__ == "__main__":
+    main()
